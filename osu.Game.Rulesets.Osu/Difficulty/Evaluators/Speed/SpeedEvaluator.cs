@@ -39,8 +39,7 @@ namespace osu.Game.Rulesets.Osu.Difficulty.Evaluators.Speed
                              next_delta_influence_on_doubletaps;
             }
 
-            double speedDifficulty = DiffUtils.MillisecondsToBPM(deltaTime) *
-                                     calculateSpeedBonus(deltaTime);
+            double speedDifficulty = 15000 * calculateSpeedBonus(deltaTime);
 
             return speedDifficulty;
         }
@@ -57,7 +56,7 @@ namespace osu.Game.Rulesets.Osu.Difficulty.Evaluators.Speed
             if (DiffUtils.MillisecondsToBPM(deltaTime) > min_speed_bonus)
                 speedBonus = 0.75 * DiffUtils.Pow((DiffUtils.BPMToMilliseconds(min_speed_bonus) - deltaTime) / speed_balancing_factor, 2);
 
-            return (1 + speedBonus) / deltaTime;
+            return (1 + speedBonus) / DiffUtils.Pow(deltaTime, 2);
         }
     }
 }
