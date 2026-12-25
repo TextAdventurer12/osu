@@ -177,7 +177,33 @@ namespace osu.Game.Rulesets.Difficulty.Utils
         /// Complementary error function (https://en.wikipedia.org/wiki/Error_function)
         /// </summary>
         /// <param name="x">Value to calculate the function for</param>
-        public static double Erfc(double x) => 1 - Erf(x);
+        /// <remarks>
+        /// Unlike <c>1 - Erf(x)</c>, this keeps its relative precision for large <paramref name="x"/>, where the result is very small.
+        /// </remarks>
+        public static double Erfc(double x)
+        {
+            if (double.IsNaN(x))
+                return double.NaN;
+
+            if (x < 0)
+                return 2 - Erfc(-x);
+
+            if (x == 0)
+                return 1;
+
+            if (double.IsPositiveInfinity(x))
+                return 0;
+
+            // Constants for approximation (Abramowitz and Stegun formula 7.1.26)
+            double t = 1.0 / (1.0 + 0.3275911 * x);
+            double tau = t * (0.254829592
+                              + t * (-0.284496736
+                                     + t * (1.421413741
+                                            + t * (-1.453152027
+                                                   + t * 1.061405429))));
+
+            return tau * Math.Exp(-x * x);
+        }
 
         /// <summary>
         /// Inverse error function (https://en.wikipedia.org/wiki/Error_function)

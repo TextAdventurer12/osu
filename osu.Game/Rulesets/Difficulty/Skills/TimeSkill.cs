@@ -34,6 +34,11 @@ namespace osu.Game.Rulesets.Difficulty.Skills
         private readonly List<double> times = new List<double>();
 
         /// <summary>
+        /// Per-object difficulty components, populated alongside <see cref="Skill.ObjectDifficulties"/>. See <see cref="DifficultyComponentsAt"/>.
+        /// </summary>
+        private readonly List<double[]> components = new List<double[]>();
+
+        /// <summary>
         /// Returns the strain value at <see cref="DifficultyHitObject"/>. This value is calculated with or without respect to previous objects.
         /// </summary>
         protected abstract double StrainValueAt(DifficultyHitObject current);
@@ -44,10 +49,30 @@ namespace osu.Game.Rulesets.Difficulty.Skills
                 ? retry_cooldown_time + Math.Min(current.DeltaTime, max_delta_time)
                 : times.Last() + Math.Min(current.DeltaTime, max_delta_time));
 
-            return StrainValueAt(current);
+            double strain = StrainValueAt(current);
+            components.Add(DifficultyComponentsAt(current));
+
+            return strain;
         }
 
-        protected abstract double HitProbability(double skill, double difficulty);
+        /// <summary>
+        /// Returns the components that make up the difficulty of <paramref name="current"/>, which are passed to <see cref="HitProbability"/>.
+        /// This allows a skill to evaluate several hit probability distributions per object (for example, one per way of playing the object)
+        /// and decide how to combine them only once the player's skill is known.
+        /// </summary>
+        /// <remarks>
+        /// This is always called immediately after <see cref="StrainValueAt"/> for the same object, so it may read state computed there.
+        /// Every object must return the same number of components. When notes are binned, each component is averaged within the bin.
+        /// </remarks>
+        protected virtual double[] DifficultyComponentsAt(DifficultyHitObject current) => Array.Empty<double>();
+
+        /// <summary>
+        /// The probability that a player with the given <paramref name="skill"/> hits an object.
+        /// </summary>
+        /// <param name="skill">The player's skill.</param>
+        /// <param name="difficulty">The object's difficulty, as returned by <see cref="StrainValueAt"/>.</param>
+        /// <param name="components">The object's difficulty components, as returned by <see cref="DifficultyComponentsAt"/>.</param>
+        protected abstract double HitProbability(double skill, double difficulty, double[] components);
 
         public override double DifficultyValue()
         {
@@ -59,7 +84,7 @@ namespace osu.Game.Rulesets.Difficulty.Skills
 
             if (ObjectDifficulties.Count > bin_threshold_note_count)
             {
-                binList = Bin.CreateBins(ObjectDifficulties, times, difficulty_bin_count, time_bin_count);
+                binList = Bin.CreateBins(ObjectDifficulties, times, components, difficulty_bin_count, time_bin_count);
             }
 
             // Lower bound and upper bound are generally unimportant
@@ -80,7 +105,7 @@ namespace osu.Game.Rulesets.Difficulty.Skills
                 {
                     double deltaTime = n > 0 ? binList[n].Time - binList[n - 1].Time : binList[n].Time;
 
-                    hitProbabilityProduct *= Math.Pow(HitProbability(skill, binList[n].Difficulty), binList[n].NoteCount);
+                    hitProbabilityProduct *= Math.Pow(HitProbability(skill, binList[n].Difficulty, binList[n].Components), binList[n].NoteCount);
                     timeSpentRetrying += hitProbabilityProduct > 0 ? deltaTime / hitProbabilityProduct - deltaTime : double.PositiveInfinity;
                 }
             }
@@ -90,7 +115,7 @@ namespace osu.Game.Rulesets.Difficulty.Skills
                 {
                     double deltaTime = n > 0 ? times[n] - times[n - 1] : times[n];
 
-                    hitProbabilityProduct *= HitProbability(skill, ObjectDifficulties[n]);
+                    hitProbabilityProduct *= HitProbability(skill, ObjectDifficulties[n], components[n]);
                     timeSpentRetrying += hitProbabilityProduct > 0 ? deltaTime / hitProbabilityProduct - deltaTime : double.PositiveInfinity;
                 }
             }
@@ -117,7 +142,7 @@ namespace osu.Game.Rulesets.Difficulty.Skills
 
             if (ObjectDifficulties.Count > bin_threshold_note_count)
             {
-                binList = Bin.CreateBins(ObjectDifficulties, times, difficulty_bin_count, time_bin_count);
+                binList = Bin.CreateBins(ObjectDifficulties, times, components, difficulty_bin_count, time_bin_count);
             }
 
             foreach (double skillProportion in PolynomialPenaltyUtils.SKILL_PROPORTIONS)
@@ -151,6 +176,16 @@ namespace osu.Game.Rulesets.Difficulty.Skills
 
             IterativePoissonBinomial poiBin = new IterativePoissonBinomial();
 
+            // Miss probabilities only depend on skill, so they are calculated once rather than for every miss count tested by the root finder.
+            double[] missProbabilities = new double[binList?.Count ?? ObjectDifficulties.Count];
+
+            for (int n = 0; n < missProbabilities.Length; n++)
+            {
+                missProbabilities[n] = 1 - (binList is not null
+                    ? HitProbability(skill, binList[n].Difficulty, binList[n].Components)
+                    : HitProbability(skill, ObjectDifficulties[n], components[n]));
+            }
+
             return Math.Max(0, RootFinding.FindRootExpand(x => retryTimeRequiredToObtainMissCount(x) - time_threshold_minutes, -50, 1000, accuracy: 0.01));
 
             double retryTimeRequiredToObtainMissCount(double missCount)
@@ -163,10 +198,9 @@ namespace osu.Game.Rulesets.Difficulty.Skills
                     for (int n = binList.Count - 1; n >= 0; n--)
                     {
                         double deltaTime = n > 0 ? binList[n].Time - binList[n - 1].Time : binList[n].Time;
-                        double missProbability = 1 - HitProbability(skill, binList[n].Difficulty);
 
                         // Add this bin's probabilities to track cumulative miss distribution from here to end
-                        poiBin.AddBinnedProbabilities(missProbability, binList[n].NoteCount);
+                        poiBin.AddBinnedProbabilities(missProbabilities[n], binList[n].NoteCount);
 
                         // Probability of achieving less than this missCount from this point until map end
                         double missCountProb = poiBin.Cdf(missCount);
@@ -182,8 +216,7 @@ namespace osu.Game.Rulesets.Difficulty.Skills
                     for (int n = ObjectDifficulties.Count - 1; n >= 0; n--)
                     {
                         double deltaTime = n > 0 ? times[n] - times[n - 1] : times[n];
-                        double missProbability = 1 - HitProbability(skill, ObjectDifficulties[n]);
-                        poiBin.AddProbability(missProbability);
+                        poiBin.AddProbability(missProbabilities[n]);
 
                         double missCountProb = poiBin.Cdf(missCount);
                         timeSpentRetrying += missCountProb > 0 ? deltaTime / missCountProb - deltaTime : double.PositiveInfinity;
